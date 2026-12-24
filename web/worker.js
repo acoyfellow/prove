@@ -7,6 +7,7 @@ import shell from './shell.js';
 import specMd from './spec.js';
 import { requireProveReceipt } from './cloudflare-gate.js';
 import { sha256, importPrivateKey, importPublicKey, signReceipt, encodeReceiptHeader, decodeReceiptHeader } from './ed25519-verify.js';
+import { loadSigner, signStoredReceipt } from './signing.js';
 
 const { openLink, parseLink, parseCOSM } = engine(images);
 const script = `(${page})((${engine})(${JSON.stringify(images)}));`.replace(/<\/script/gi, '<\\/script');
@@ -89,6 +90,7 @@ function renderReceiptPage(row, payload, challenges) {
     ['Firstlight', fl.claimId ? `${fl.status} ${fl.claimId}. Covers ${fl.scope || 'the engine'}.` : 'Not attested'],
     ['Engine', payload.engine?.sha256 ? payload.engine.sha256.slice(0, 16) : '—'],
   ];
+  facts.push(['Signature', payload.signature ? `${payload.signature.alg} ${payload.signature.keyId}. Recorded by prove, not run again.` : 'Unsigned']);
   if (payload.digest) facts.push(['Digest', payload.digest.slice(0, 16)]);
   if (row.lane === 'fleet' && payload.target?.imageBytes) {
     facts.push(['Program', `${Number(payload.target.imageBytes).toLocaleString('en-US')} bytes of ${payload.target.isa || 'rv32i'}`]);
@@ -326,8 +328,20 @@ let demoPubKeyPromise = null;
 const getDemoPrivateKey = () => (demoPrivKeyPromise ??= sha256(DEMO_SEED_LABEL).then((seed) => importPrivateKey(seed)));
 const getDemoPublicKey = () => (demoPubKeyPromise ??= importPublicKey(DEMO_PUBLIC_KEY_PEM));
 
-async function getD1Challenges(env, rawReceipt) {
-  if (!env?.DB) return [];
+// The production key pair, or null when PROVE_SIGNING_KEY is not set. A bad key throws; it never falls back to the demo key.
+let signerCache = null;
+function getSigner(env) {
+  const secret = env?.PROVE_SIGNING_KEY;
+  if (secret === undefined) return null;
+  if (signerCache?.secret !== secret) signerCache = { secret, promise: loadSigner(String(secret)) };
+  return signerCache.promise;
+}
+
+async function getD1Challenges(env, rawReceipt, strict = false) {
+  if (!env?.DB) {
+    if (strict) throw new Error('challenge lookup unavailable');
+    return [];
+  }
   let decoded;
   try {
     decoded = typeof rawReceipt === 'string' ? decodeReceiptHeader(rawReceipt) : rawReceipt;
@@ -342,7 +356,8 @@ async function getD1Challenges(env, rawReceipt) {
       return [{ id: 'd1:' + row.id, status: 'open', reason: 'Receipt status is CHALLENGED in D1' }];
     }
   } catch {
-    // Non-fatal D1 lookup failure; fall through to inline challenges
+    // The demo gate falls through to inline challenges. The production gate must not admit what it could not check.
+    if (strict) throw new Error('challenge lookup failed');
   }
   return [];
 }
@@ -378,6 +393,18 @@ export default {
 
     if (method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS });
+    }
+
+    let signer = null;
+    if (url.pathname === '/api/pubkey' || url.pathname === '/api/receipts' || url.pathname === '/api/admit') {
+      try { signer = await getSigner(env); } catch (e) { return json({ ok: false, error: e.message }, 500); }
+    }
+
+    if (url.pathname === '/api/pubkey') {
+      if (method !== 'GET' && method !== 'HEAD') return json({ ok: false, error: 'only GET works here' }, 405);
+      return json(signer
+        ? { ok: true, mode: 'production', alg: 'Ed25519', kid: signer.kid, publicKeyPem: signer.publicKeyPem, publicKeyHex: signer.publicKeyHex, publicKeyJwk: signer.publicKeyJwk, attests: 'prove.customer0.dev recorded the receipt. It did not run the checks again.' }
+        : { ok: true, mode: 'demo', alg: 'Ed25519', kid: DEMO_KEY_ID, publicKeyPem: DEMO_PUBLIC_KEY_PEM, warning: DEMO_WARNING });
     }
 
     // ---- "No Receipt, No Key" Live Admission Gate ----
@@ -433,9 +460,28 @@ export default {
 
     if (url.pathname === '/api/admit') {
       const origin = url.origin.includes('localhost') || url.origin.includes('127.0.0.1') ? url.origin : 'https://prove.customer0.dev';
+      if (signer && (method === 'GET' || method === 'HEAD')) {
+        const admit = `curl -sS -i -X POST ${origin}/api/admit -H "X-Prove-Receipt: $R"`;
+        return json({
+          ok: true,
+          mode: 'production',
+          endpoint: `${origin}/api/admit`,
+          title: 'No Receipt, No Key — Live Ed25519 Admission Gate',
+          kid: signer.kid,
+          publicKeyPem: signer.publicKeyPem,
+          note: 'Only receipts signed by this key in the last hour, with no challenge, are admitted. Demo-signed receipts and caller-supplied keys are refused. To gate on your own key, run middleware/cloudflare-gate.mjs in your Worker.',
+          curl: {
+            publicKey: `curl -sS ${origin}/api/pubkey`,
+            missingReceipt: `curl -sS -i -X POST ${origin}/api/admit`,
+            validReceipt: `R=$(curl -sS -X POST ${origin}/api/receipts -H "content-type: application/json" -d @receipt.json | jq -r .header) && ${admit}`,
+            demoReceiptRefused: `R=$(curl -sS -X POST ${origin}/api/admit/demo-sign | jq -r .header) && ${admit}`,
+          },
+        });
+      }
       if (method === 'GET' || method === 'HEAD') {
         return json({
           ok: true,
+          mode: 'demo',
           endpoint: `${origin}/api/admit`,
           title: 'No Receipt, No Key — Live Ed25519 Admission Gate',
           warning: DEMO_WARNING,
@@ -467,12 +513,24 @@ export default {
       }
       if (customKey) customKey = customKey.replace(/\\n/g, '\n');
 
-      const gateConfig = customKey
+      if (signer && customKey) {
+        return json(
+          { ok: false, error: 'ADMISSION_DENIED', code: 'UNTRUSTED_KEY', reason: 'this gate only trusts the key at /api/pubkey', verifyMs: 0 },
+          403,
+          { 'x-prove-status': 'DENIED', 'x-prove-reason': 'UNTRUSTED_KEY' }
+        );
+      }
+
+      const gateConfig = signer
+        ? { publicKey: signer.publicKey, maxAgeSecs: 3600, rejectChallenged: true, getChallenges: (raw) => getD1Challenges(env, raw, true) }
+        : customKey
         ? { publicKeyPem: customKey, maxAgeSecs: 3600, rejectChallenged: true, getChallenges: (raw) => getD1Challenges(env, raw) }
         : { publicKey: await getDemoPublicKey(), maxAgeSecs: 3600, rejectChallenged: true, getChallenges: (raw) => getD1Challenges(env, raw) };
 
       const gate = requireProveReceipt(gateConfig);
-      const result = await gate.check(request);
+      let result;
+      try { result = await gate.check(request); }
+      catch { result = { ok: false, code: 'CHALLENGE_LOOKUP_FAILED', reason: 'could not check this receipt for challenges' }; }
 
       if (!result.ok) {
         if (result.code === 'MISSING_RECEIPT') {
@@ -494,6 +552,7 @@ export default {
         {
           ok: true,
           admitted: true,
+          mode: signer ? 'production' : 'demo',
           verifyMs: result.verifyMs,
           receiptId: result.receiptId,
           lane,
@@ -532,16 +591,19 @@ export default {
             : `${id}-${randHex(6)}`;
         }
 
-        const payload = { ...body, id };
         const target = typeof body.target === 'string' ? body.target : String(body.target.name || body.lane);
         const createdAt = new Date().toISOString();
+        const payload = signer ? await signStoredReceipt(body, { id, target, createdAt, signer }) : { ...body, id };
 
         await env.DB.prepare(
           'INSERT INTO receipts (id, lane, status, target, cosm2_wire, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
         ).bind(id, body.lane, body.status, target, body.cosm2Wire, JSON.stringify(payload), createdAt).run();
 
         const origin = url.origin.includes('localhost') || url.origin.includes('127.0.0.1') ? url.origin : 'https://prove.customer0.dev';
-        return json({ ok: true, id, url: `${origin}/r/${id}` }, 201);
+        const created = { ok: true, id, url: `${origin}/r/${id}` };
+        if (!signer) return json(created, 201);
+        const { alg, kid, sig } = payload.signature;
+        return json({ ...created, alg, kid, sig, receipt: payload, header: encodeReceiptHeader(payload) }, 201);
       }
       return json({ error: 'method not allowed' }, 405);
     }

@@ -32,10 +32,21 @@ node cli/prove.mjs mcp
 node cli/prove.mjs ci-init
 ```
 
+## Signed receipts
+
+`POST /api/receipts` signs every receipt it stores with Ed25519 and returns the signed `receipt` plus a `header` value for `X-Prove-Receipt`. The public key is at [`/api/pubkey`](https://prove.customer0.dev/api/pubkey) (`mode: "production"`, `kid: "prove-prod-2026-12"`), and `src/ed25519-verify.mjs` checks receipts against it offline.
+
+- **What the signature means:** prove.customer0.dev recorded this receipt at this time, and it has not changed since. Anyone can submit a receipt, and the server does not run the checks again. The signed `attestation` field says so.
+- **`POST /api/admit`** admits only receipts signed by that key in the last hour with no challenge. It returns 403 for tampered, demo-signed or challenged receipts, and for keys supplied by the caller.
+- **After a challenge**, `GET /api/receipts/:id` shows the live `CHALLENGED` status, so that copy no longer matches its signature.
+- **Older receipts** stored before signing was turned on stay unsigned.
+
+The private key is the `PROVE_SIGNING_KEY` Worker secret (PKCS8 PEM, or a base64 Ed25519 private JWK). Without it the Worker runs in demo mode and stores receipts unsigned. With an unusable key these endpoints return 500.
+
 ## Build & Deploy
 
 ```bash
-node build.mjs
+npm test   # builds, then runs both suites
 npx wrangler deploy
 ```
 

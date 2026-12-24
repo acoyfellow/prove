@@ -1,1 +1,1 @@
-{"name":"prove","version":"0.1.0","private":true,"type":"module"}
+{"name":"prove","version":"0.1.0","private":true,"type":"module","scripts":{"build":"node build.mjs","test":"node build.mjs && node test/test-gate.mjs && node test/test-signing.mjs"}}
