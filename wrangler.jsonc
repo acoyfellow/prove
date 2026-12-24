@@ -2,6 +2,9 @@
   "name": "prove",
   "main": "dist/worker.js",
   "no_bundle": true,
+  "rules": [
+    { "type": "ESModule", "globs": ["**/*.js"], "fallthrough": true }
+  ],
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "routes": [
