@@ -1,0 +1,51 @@
+namespace ledger;
+
+/// state: [id, seed, tick, balance, refused, rng]
+fn put(mut o: [u8], n: u64, s: [u8]) -> u64 {
+    let i = 0u64
+    while i < s.len() { o[n + i] = s[i]; i += 1u64 }
+    n + i
+}
+
+fn num(mut o: [u8], n: u64, v: u32, min: u64) -> u64 {
+    let t = v
+    let w = 0u64
+    while t > 0u32 { t = t / 10u32; w += 1u64 }
+    let k = if w > min { w } else { min }
+    let r = v
+    let i = k
+    while i > 0u64 {
+        i -= 1u64
+        o[n + i] = 48u8 + (r % 10u32).to_u8()
+        r = r / 10u32
+    }
+    n + k
+}
+
+@overflow(wrap)
+@export("step")
+pub fn step(mut s: [u32], mut o: [u8]) -> u32 {
+    if s[5] == 0u32 { s[5] = (s[0] + 1u32) ^ (s[1] << 12u32) ^ 0x9e3779b9u32 }
+    let x = s[5]
+    for _ in 0..8 {
+        x = x ^ (x << 13u32)
+        x = x ^ (x >> 17u32)
+        x = x ^ (x << 5u32)
+        let amt = (x >> 8u32) & 255u32
+        if (x & 1u32) == 1u32 { s[3] += amt }
+        else if @GUARD@ { s[4] += 1u32 }
+        else { s[3] -= amt }
+    }
+    s[5] = x
+    s[2] += 1u32
+    let n = put(mut o, 0u64, b"c[r[h \"Ledger ")
+    n = num(mut o, n, s[0], 4u64)
+    n = put(mut o, n, b"\";m Lang Blood];r[m Balance ")
+    n = num(mut o, n, s[3], 1u64)
+    n = put(mut o, n, b";m Refused ")
+    n = num(mut o, n, s[4], 1u64)
+    n = put(mut o, n, b"];t \"Tick ")
+    n = num(mut o, n, s[2], 1u64)
+    n = put(mut o, n, b". No overdraft.\"]")
+    n.to_u32()
+}
