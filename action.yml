@@ -1,0 +1,147 @@
+name: "prove-gate"
+description: "Offline Ed25519 prove.receipt.v1 admission gate for pull requests — zero npm deps, pure WebCrypto."
+author: "acoyfellow/prove"
+
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  receipt-path:
+    description: "Path to the prove.receipt.v1 JSON receipt file."
+    required: false
+    default: ".prove/receipt.json"
+  public-key-pem:
+    description: "Ed25519 SPKI public key in PEM format (or 64-char hex / base64url raw key)."
+    required: false
+    default: ""
+  public-key-path:
+    description: "Path to a file containing the Ed25519 SPKI public key PEM (used if public-key-pem is empty)."
+    required: false
+    default: ""
+  max-age-secs:
+    description: "Maximum allowed receipt age in seconds (default 86400 = 24h; set -1 to disable age cap)."
+    required: false
+    default: "86400"
+  reject-challenged:
+    description: "Reject receipts with any unresolved challenge (true/false)."
+    required: false
+    default: "true"
+  verifier-path:
+    description: "Path to ed25519-verify.mjs (defaults to the copy bundled with this action)."
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "PASS or FAIL"
+    value: ${{ steps.verify.outputs.verdict }}
+  code:
+    description: "Machine-readable verification code (PASS, BAD_SIG, WEAK_CHECK, CHALLENGED, EXPIRED, etc.)"
+    value: ${{ steps.verify.outputs.code }}
+  receipt-id:
+    description: "Verified receipt id (when available)"
+    value: ${{ steps.verify.outputs.receipt-id }}
+  payload-sha256:
+    description: "Canonical payload SHA-256 hex digest"
+    value: ${{ steps.verify.outputs.payload-sha256 }}
+  verify-ms:
+    description: "Offline verification latency in milliseconds"
+    value: ${{ steps.verify.outputs.verify-ms }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Verify prove.receipt.v1 offline
+      id: verify
+      shell: bash
+      env:
+        PROVE_RECEIPT_PATH: ${{ inputs.receipt-path }}
+        PROVE_PUBLIC_KEY_PEM: ${{ inputs.public-key-pem }}
+        PROVE_PUBLIC_KEY_PATH: ${{ inputs.public-key-path }}
+        PROVE_MAX_AGE_SECS: ${{ inputs.max-age-secs }}
+        PROVE_REJECT_CHALLENGED: ${{ inputs.reject-challenged }}
+        PROVE_VERIFIER_PATH: ${{ inputs.verifier-path || format('{0}/src/ed25519-verify.mjs', github.action_path) }}
+      run: |
+        node --input-type=module - <<'EOF'
+        import fs from "node:fs";
+        import path from "node:path";
+        import { pathToFileURL } from "node:url";
+
+        const verifierPath = path.resolve(process.env.PROVE_VERIFIER_PATH);
+        const { verifyReceipt } = await import(pathToFileURL(verifierPath).href);
+
+        const receiptPath = path.resolve(process.env.PROVE_RECEIPT_PATH || ".prove/receipt.json");
+        const outFile = process.env.GITHUB_OUTPUT;
+        const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+
+        function setOutput(k, v) {
+          if (outFile) fs.appendFileSync(outFile, `${k}=${String(v ?? "")}\n`);
+        }
+
+        function writeSummary(md) {
+          if (summaryFile) fs.appendFileSync(summaryFile, md + "\n");
+        }
+
+        let publicKeyPem = (process.env.PROVE_PUBLIC_KEY_PEM || "").trim();
+        if (!publicKeyPem && process.env.PROVE_PUBLIC_KEY_PATH) {
+          publicKeyPem = fs.readFileSync(path.resolve(process.env.PROVE_PUBLIC_KEY_PATH), "utf8").trim();
+        }
+        if (!publicKeyPem) {
+          setOutput("verdict", "FAIL");
+          setOutput("code", "BAD_SIG");
+          console.error("::error::prove-gate: public-key-pem or public-key-path is required");
+          process.exit(1);
+        }
+
+        if (!fs.existsSync(receiptPath)) {
+          setOutput("verdict", "FAIL");
+          setOutput("code", "MISSING_RECEIPT");
+          console.error(`::error::prove-gate: receipt not found at ${receiptPath}`);
+          writeSummary(`### prove-gate: FAIL (\`MISSING_RECEIPT\`)\n\nReceipt file not found at \`${receiptPath}\`.`);
+          process.exit(1);
+        }
+
+        const raw = fs.readFileSync(receiptPath, "utf8");
+        const maxAgeRaw = Number(process.env.PROVE_MAX_AGE_SECS ?? "86400");
+        const maxAgeSecs = Number.isFinite(maxAgeRaw) && maxAgeRaw >= 0 ? maxAgeRaw : undefined;
+        const rejectChallenged = (process.env.PROVE_REJECT_CHALLENGED || "true").toLowerCase() !== "false";
+
+        let parsed = null;
+        try { parsed = JSON.parse(raw); } catch {}
+
+        const res = await verifyReceipt(raw, {
+          publicKeyPem,
+          maxAgeSecs,
+          rejectChallenged,
+        });
+
+        setOutput("verdict", res.ok ? "PASS" : "FAIL");
+        setOutput("code", res.code);
+        setOutput("receipt-id", res.receiptId || parsed?.id || "");
+        setOutput("payload-sha256", res.payloadSha256 || "");
+        setOutput("verify-ms", res.verifyMs ?? "");
+
+        if (!res.ok) {
+          console.error(`::error::prove-gate: ADMISSION_DENIED (${res.code}) - ${res.reason}`);
+          writeSummary(
+            `### prove-gate: FAIL (\`${res.code}\`)\n\n` +
+            `- **Reason:** ${res.reason}\n` +
+            `- **Receipt:** \`${receiptPath}\`\n` +
+            `- **Latency:** ${res.verifyMs} ms`
+          );
+          process.exit(1);
+        }
+
+        console.log(`prove-gate: PASS (${res.receiptId}) in ${res.verifyMs} ms | sha256=${res.payloadSha256}`);
+        const limList = (parsed?.limitations || []).map((l) => `  - ${l}`).join("\n");
+        writeSummary(
+          `### prove-gate: PASS\n\n` +
+          `- **Receipt ID:** \`${res.receiptId}\`\n` +
+          `- **SHA-256:** \`${res.payloadSha256}\`\n` +
+          `- **Blinded Controls:** ${res.controls.caught}/${res.controls.planted} caught\n` +
+          `- **COSM/2 Card (${res.cosmCardBytes} B):** \`${parsed?.cosmCard || ""}\`\n` +
+          `- **Offline Verify Latency:** ${res.verifyMs} ms\n` +
+          `- **Limitations:**\n${limList}`
+        );
+        EOF

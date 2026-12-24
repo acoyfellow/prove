@@ -85,10 +85,11 @@ write('dist/page.js', `export async function page(E) {\nconst { ${API} } = E;\n$
 write('dist/draw.js', 'export default ' + js(text('web/draw.js')) + ';\n');
 write('dist/style.js', 'export default ' + js(text('web/style.css')) + ';\n');
 write('dist/shell.js', 'export default ' + js(text('web/page.html')) + ';\n');
+write('dist/spec.js', 'export default ' + js(text('SPEC.md')) + ';\n');
 // Build the page exactly as the Worker will, to pin its hash.
 const load = async (f) => import(new URL(`dist/${f}.js?${Date.now()}`, import.meta.url));
 const [E, P, C, S, I] = await Promise.all(['engine', 'page', 'style', 'shell', 'images'].map(load));
 const html = S.default.replace('/*CSS*/', () => C.default).replace('/*JS*/', () => `(${P.page})((${E.engine})(${JSON.stringify(I.default)}));`.replace(/<\/script/gi, '<\\/script'));
 write('dist/worker.js', text('web/worker.js').replace('/*BUILD*/', sha(html)));
 console.log('page', sha(html), [E.engine, P.page, C.default, S.default].map((f) => sha(String(f)).slice(0, 8)).join(' '));
-console.log({ engineSha, attested: good, cli: read('cli/prove.mjs').length, spore: Object.fromEntries(['engine', 'images', 'page', 'draw', 'style', 'shell', 'worker'].map((f) => [f, read(`dist/${f}.js`).length])) });
+console.log({ engineSha, attested: good, cli: read('cli/prove.mjs').length, spore: Object.fromEntries(['engine', 'images', 'page', 'draw', 'style', 'shell', 'spec', 'worker'].map((f) => [f, read(`dist/${f}.js`).length])) });

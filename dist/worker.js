@@ -4,6 +4,7 @@ import { page } from './page.js';
 import drawSrc from './draw.js';
 import css from './style.js';
 import shell from './shell.js';
+import specMd from './spec.js';
 
 const { openLink, parseLink, parseCOSM } = engine(images);
 const script = `(${page})((${engine})(${JSON.stringify(images)}));`.replace(/<\/script/gi, '<\\/script');
@@ -244,6 +245,46 @@ document.documentElement.dataset.ready = '1';
 </html>`;
 }
 
+
+const mdRes = (body, status = 200) => new Response(body, {
+  status,
+  headers: { 'content-type': 'text/markdown; charset=utf-8', 'content-security-policy': CSP, 'strict-transport-security': HSTS, 'x-build': BUILD, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', ...CORS },
+});
+
+function renderSpecPage(md) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>prove.receipt.v1 · Open Receipt Specification</title>
+<meta name="description" content="prove.receipt.v1 open receipt specification — Ed25519 + SHA-256 + blinded controls + COSM/2 <= 220B">
+<meta name="theme-color" content="#141312">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M12 34 27 49 54 17' fill='none' stroke='%23f38020' stroke-width='10'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Code&amp;family=Google+Sans+Flex:wght@400;600&amp;display=swap">
+<style>${css}
+.spec-wrap{margin-top:40px}
+.spec-bar{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:center;justify-content:space-between;margin-bottom:20px}
+.spec-pre{padding:22px 24px;border:1px solid var(--line);background:var(--bg);font:400 14px/1.65 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg)}
+</style>
+</head>
+<body>
+<div class="page">
+<header class="top"><a class="name" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M12 34 27 49 54 17" fill="none" stroke="#f38020" stroke-width="10"/></svg>prove</a><span class="mut">prove.receipt.v1 · Open Specification</span></header>
+<main class="spec-wrap">
+<div class="spec-bar">
+  <h1 style="margin:0;font-size:28px">prove.receipt.v1 Specification</h1>
+  <div class="acts" style="margin:0"><a class="link" href="/spec.md" download="SPEC.md">Raw SPEC.md</a><a class="link" href="/">Back to prove</a></div>
+</div>
+<pre class="spec-pre">${esc(md)}</pre>
+</main>
+<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
+</div>
+</body>
+</html>`;
+}
+
 function renderNotFound(id) {
   return `<!doctype html>
 <html lang="en">
@@ -387,6 +428,18 @@ export default {
     }
 
     if (method !== 'GET' && method !== 'HEAD') return json({ error: 'only GET works here' }, 405);
+
+    // ---- Open Receipt Specification (GET /spec and GET /spec.md) ----
+    if (url.pathname === '/spec.md') {
+      return mdRes(specMd);
+    }
+    if (url.pathname === '/spec' || url.pathname === '/spec/') {
+      const accept = request.headers.get('accept') || '';
+      if (url.searchParams.get('format') === 'md' || (accept.includes('text/markdown') && !accept.includes('text/html'))) {
+        return mdRes(specMd);
+      }
+      return htmlRes(renderSpecPage(specMd));
+    }
 
     // ---- Permanent /r/:id page (D1 first, fallback to stateless replay) ----
     const rMatch = /^\/r\/([^/]+)$/.exec(url.pathname);
