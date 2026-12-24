@@ -82,6 +82,7 @@ if (spore.includes('const RAW')) throw new Error('images were not split out');
 write('dist/images.js', `export default ${imagesJson};\n`);
 write('dist/engine.js', `export function engine(RAW) {\n${spore}\nreturn { ${API} };\n}\n`);
 write('dist/page.js', `export async function page(E) {\nconst { ${API} } = E;\n${text('web/draw.js')}\n${text('web/page.js')}}\n`);
+write('dist/draw.js', 'export default ' + js(text('web/draw.js')) + ';\n');
 write('dist/style.js', 'export default ' + js(text('web/style.css')) + ';\n');
 write('dist/shell.js', 'export default ' + js(text('web/page.html')) + ';\n');
 // Build the page exactly as the Worker will, to pin its hash.
@@ -90,4 +91,4 @@ const [E, P, C, S, I] = await Promise.all(['engine', 'page', 'style', 'shell', '
 const html = S.default.replace('/*CSS*/', () => C.default).replace('/*JS*/', () => `(${P.page})((${E.engine})(${JSON.stringify(I.default)}));`.replace(/<\/script/gi, '<\\/script'));
 write('dist/worker.js', text('web/worker.js').replace('/*BUILD*/', sha(html)));
 console.log('page', sha(html), [E.engine, P.page, C.default, S.default].map((f) => sha(String(f)).slice(0, 8)).join(' '));
-console.log({ engineSha, attested: good, cli: read('cli/prove.mjs').length, spore: Object.fromEntries(['engine', 'images', 'page', 'style', 'shell', 'worker'].map((f) => [f, read(`dist/${f}.js`).length])) });
+console.log({ engineSha, attested: good, cli: read('cli/prove.mjs').length, spore: Object.fromEntries(['engine', 'images', 'page', 'draw', 'style', 'shell', 'worker'].map((f) => [f, read(`dist/${f}.js`).length])) });

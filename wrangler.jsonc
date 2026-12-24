@@ -9,5 +9,12 @@
   "workers_dev": true,
   "routes": [
     { "pattern": "prove.customer0.dev", "custom_domain": true }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "prove-receipts",
+      "database_id": "28cd8240-8e0f-4cc3-a89d-01e840b487b9"
+    }
   ]
 }

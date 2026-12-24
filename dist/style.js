@@ -48,6 +48,10 @@ th code{display:block;margin-top:4px;color:var(--mut)}
 .sub{margin-top:56px}
 .list li{display:flex;gap:4px 24px;justify-content:space-between;padding:16px 0;border-bottom:1px solid var(--line)}
 .sub .list{margin-top:8px}
+.recent-list{margin-top:24px}
+.recent-list li{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 20px;padding:14px 0;border-bottom:1px solid var(--line)}
+.recent-id{font-family:var(--mono);font-size:15px;overflow-wrap:anywhere}
+.recent-meta{color:var(--mut);font-size:15px;flex:1 1 auto}
 .grid{margin-top:40px}
 canvas{display:block}
 #grid{cursor:pointer;touch-action:manipulation}
@@ -74,7 +78,7 @@ label.field{display:block;color:var(--mut)}
 .points li::before{content:"";position:absolute;left:0;top:.72em;width:8px;height:1px;background:var(--mut)}
 .did{margin-top:48px}
 .acts{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center;margin-top:40px}
-.link{min-height:44px;text-decoration:underline;text-decoration-color:var(--brand);text-decoration-thickness:1px;text-underline-offset:.28em}
+.link{min-height:44px;text-decoration:underline;text-decoration-color:var(--brand);text-decoration-thickness:1px;text-underline-offset:.28em;display:inline-flex;align-items:center}
 .link:hover{color:var(--warn)}
 .form{margin-top:36px;padding:32px;border:1px solid var(--line);background:var(--card)}
 .kinds{display:flex;flex-wrap:wrap;gap:4px 28px}

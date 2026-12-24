@@ -4,7 +4,7 @@ export default `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>prove: check a fix, then let anyone challenge it</title>
-<meta name="description" content="Run the old code, the new code and a few broken copies through one check. Share the result as a link anyone can run again.">
+<meta name="description" content="Run the old code, the new code and a few broken copies through one check. Share the result as a permanent link anyone can verify or challenge.">
 <meta name="theme-color" content="#141312">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M12 34 27 49 54 17' fill='none' stroke='%23f38020' stroke-width='10'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -46,16 +46,25 @@ export default `<!doctype html>
 <div id="receipt-fleet"></div>
 </section>
 
+<section class="band" id="recent" hidden>
+<h2>Recent persisted receipts</h2>
+<p class="about">Permanent, challengeable receipts stored in Cloudflare D1.</p>
+<ul class="recent-list" id="recent-list"></ul>
+</section>
+
 <section class="band" id="cli"><h2>Run it on your own code</h2>
-<p class="about">The command line tool is one file with nothing to install. It uses the same engine as this page. It isn’t published yet.</p>
-<pre class="snip"><b># your fix, your check, your broken copies</b>
-node prove.mjs pr --base ../old --head . --check "npm test" --broken bug.patch
+<p class="about">The command line tool is one file with nothing to install. It uses the same engine as this page and can publish permanent receipts to D1.</p>
+<pre class="snip"><b># publish a permanent receipt URL</b>
+node prove.mjs pr --demo --publish
+
+<b># your repo, base vs head, published</b>
+node prove.mjs pr --repo . --base main --head HEAD --check "npm test" --publish
 
 <b># 1,000 computers</b>
-node prove.mjs fleet --lang blood --vms 1000 --spinners 10
+node prove.mjs fleet --lang blood --vms 1000 --spinners 10 --publish
 
-<b># check someone else’s receipt, offline</b>
-node prove.mjs verify receipt.json
+<b># check someone else’s receipt, offline or live URL</b>
+node prove.mjs verify https://prove.customer0.dev/r/&lt;id&gt;
 
 <b># for agents, and for GitHub Actions</b>
 node prove.mjs mcp
@@ -73,7 +82,7 @@ node prove.mjs ci-init</pre></section>
 <dl class="facts" data-x="facts"></dl></div>
 <div class="did"><h3>What was tested</h3><ul class="points" data-x="tested"></ul></div>
 <div class="not"><h3>What was NOT tested</h3><ul class="points" data-x="limits"></ul></div>
-<div class="acts"><button type="button" class="go" data-x="open" aria-expanded="false">Challenge this result</button><button type="button" class="link" data-x="copy">Copy link</button><button type="button" class="link" data-x="save">Download receipt.json</button><button type="button" class="link" data-x="osc">Copy for cloudterm</button><button type="button" class="link" data-x="server">Run it on the server</button></div>
+<div class="acts"><button type="button" class="go" data-x="open" aria-expanded="false">Challenge this result</button><button type="button" class="link" data-x="publish">Publish permanent URL</button><button type="button" class="link" data-x="copy">Copy link</button><button type="button" class="link" data-x="save">Download receipt.json</button><button type="button" class="link" data-x="osc">Copy for cloudterm</button><button type="button" class="link" data-x="server">Run it on the server</button></div>
 <p class="said" data-x="said" role="status"></p>
 <form class="form" data-x="form" hidden></form>
 <div class="sub" data-x="triedbox" hidden><h3>Challenges</h3><ul class="tried" data-x="tried"></ul></div>

@@ -3,10 +3,32 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const frame = () => new Promise((r) => { const t = setTimeout(r, 120); requestAnimationFrame(() => { clearTimeout(t); setTimeout(r, 0); }); });
 const root = location.pathname.replace(/r\/[^/]*$/, '');
-const state = { lane: 'pr', pr: null, fleet: null, live: null, busy: false, chosen: 417 };
+const state = { lane: 'pr', pr: null, fleet: null, live: null, busy: false, chosen: 417, persisted: { pr: null, fleet: null } };
 $('home').href = root;
 
 const copies = (list, box) => box.replaceChildren(...list.map((c) => { const li = el('li'); li.append(el('span', '', c.defect), el('span', c.caught ? 'good' : 'bad', c.caught ? 'caught' : 'got past')); return li; }));
+
+async function loadRecent() {
+  const sec = $('recent'), list = $('recent-list');
+  if (!sec || !list) return;
+  try {
+    const res = await fetch(root + 'api/receipts');
+    if (!res.ok) return;
+    const data = await res.json();
+    const rows = Array.isArray(data.receipts) ? data.receipts : [];
+    if (!rows.length) { sec.hidden = true; return; }
+    list.replaceChildren(...rows.slice(0, 8).map((r) => {
+      const li = el('li');
+      const a = el('a', 'recent-id', r.id);
+      a.href = root + 'r/' + encodeURIComponent(r.id);
+      const meta = el('span', 'recent-meta', `${r.lane} · ${r.target}`);
+      const st = el('span', r.status === 'PASS' ? 'good' : 'bad', r.status);
+      li.append(a, meta, st);
+      return li;
+    }));
+    sec.hidden = false;
+  } catch {}
+}
 
 // ---- receipt, shared by both lanes ----
 const FORMS = {
@@ -30,7 +52,7 @@ function showReceipt(lane) {
   x('bytes').textContent = `The whole card is ${r.cosm2Wire.length} bytes of COSM/2:`;
   x('wire').textContent = r.cosm2Wire;
   const caught = r.blindedControls.filter((c) => c.caught).length, fl = r.firstlight;
-  const facts = [['Receipt', r.id], [r.lane === 'pr' ? 'Before' : 'Quiet', r.baseResult.verdict], [r.lane === 'pr' ? 'After' : 'Hostile', r.headResult.verdict], ['Broken copies', `${caught}/${r.blindedControls.length} caught`],
+  const facts = [['Receipt', state.persisted[lane] || r.id], [r.lane === 'pr' ? 'Before' : 'Quiet', r.baseResult.verdict], [r.lane === 'pr' ? 'After' : 'Hostile', r.headResult.verdict], ['Broken copies', `${caught}/${r.blindedControls.length} caught`],
     ['Firstlight', fl.claimId ? `${fl.status} ${fl.claimId}. Covers ${fl.scope}.` : 'Not attested yet'], ['Engine', r.engine.sha256.slice(0, 16)]];
   if (r.lane === 'fleet') facts.push(['Program', `${r.target.imageBytes.toLocaleString('en-US')} bytes of ${r.target.isa}`]);
   x('facts').replaceChildren(...facts.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
@@ -57,8 +79,27 @@ function wire(lane, host) {
     try { await navigator.clipboard.writeText(text); said(done); }
     catch { said('Copying is blocked here. Select this instead: ' + text); }
   };
-  const url = () => location.origin + root + 'r/' + linkFor(state[lane]);
+  const url = () => state.persisted[lane]
+    ? location.origin + root + 'r/' + encodeURIComponent(state.persisted[lane])
+    : location.origin + root + 'r/' + linkFor(state[lane]);
   x('open').onclick = () => openForm(lane, form.hidden);
+  x('publish').onclick = async () => {
+    said('Publishing permanent receipt to D1…');
+    try {
+      const res = await fetch(root + 'api/receipts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(state[lane]),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Publish failed');
+      state.persisted[lane] = data.id;
+      showReceipt(lane);
+      const a = el('a', '', data.url); a.href = data.url;
+      x('said').replaceChildren('Published permanently: ', a);
+      loadRecent();
+    } catch (e) { said('Could not publish: ' + e.message); }
+  };
   x('copy').onclick = () => copy(url(), 'Link copied. Opening it runs everything again.');
   x('osc').onclick = () => copy(`printf '\\033]9999;%s\\007' '${state[lane].cosm2Wire}'`, 'Command copied. Run it in cloudterm to see the card there.');
   x('save').onclick = () => {
@@ -104,7 +145,18 @@ function wire(lane, host) {
       const c = state[lane].challenges[n];
       if (c.kind === 'fault') state.chosen = c.computer;
       showReceipt(lane); if (lane === 'fleet') { drawGrid(); inspect(); }
-      out.textContent = (c.upheld ? 'It broke. ' : 'It held. ') + c.finding;
+      let suffix = '';
+      if (state.persisted[lane]) {
+        try {
+          const r = await fetch(root + 'api/receipts/' + encodeURIComponent(state.persisted[lane]) + '/challenge', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ author: 'web-challenger', summary: c.finding, repro: JSON.stringify(input) }),
+          });
+          if (r.ok) { suffix = ' Persisted to D1.'; loadRecent(); }
+        } catch {}
+      }
+      out.textContent = (c.upheld ? 'It broke. ' : 'It held. ') + c.finding + suffix;
     } catch (err) { out.textContent = err.message; }
     state.busy = go.disabled = false;
   };
@@ -115,7 +167,7 @@ async function doPr(seed = 7, challenges = []) {
   $('go-pr').disabled = true; $('say-pr').textContent = 'Running…'; await frame();
   const t = performance.now(); let r = runPr({ seed }); const ms = performance.now() - t;
   for (const c of challenges) r = challenge(r, c);
-  state.pr = r;
+  state.pr = r; state.persisted.pr = null;
   $('rows').replaceChildren(...r.baseResult.evidence.map((b, i) => {
     const a = r.headResult.evidence[i], tr = el('tr'), th = el('th', '', b.why[0].toUpperCase() + b.why.slice(1)); th.scope = 'row'; th.append(el('code', '', b.input));
     const td = (v, of) => { const d = el('td', v.ok ? '' : 'bad', v.saw); d.dataset.of = of; return d; };
@@ -166,7 +218,7 @@ async function doFleet(o = {}, challenges = []) {
       $('say-fleet').textContent = s.value.stage === 'quiet' ? 'Now without the bad neighbours, to compare…' : `Tick ${state.live.ticks} of ${TICKS}`;
       drawGrid(); inspect(); await frame();
     }
-    state.live = s.value.live; state.fleet = s.value.receipt;
+    state.live = s.value.live; state.fleet = s.value.receipt; state.persisted.fleet = null;
     for (const c of challenges) { await frame(); state.fleet = challenge(state.fleet, c, (f) => { state.live = f; }); if (c.kind === 'fault') state.chosen = c.computer; }
     const h = state.fleet.headResult;
     copies(state.fleet.blindedControls, $('copies-fleet'));
@@ -212,5 +264,5 @@ addEventListener('hashchange', () => { if (/^#r\//.test(location.hash)) location
 await (document.fonts?.load ? Promise.all([document.fonts.load('400 17px "Google Sans Flex"'), document.fonts.load('600 17px "Google Sans Flex"')]).catch(() => {}) : 0);
 if (byPath) await openShared(byPath[1] + location.search);
 else if (byHash) await openShared(byHash[1]);
-else tab('pr');
+else { tab('pr'); loadRecent(); }
 document.documentElement.dataset.ready = '1';

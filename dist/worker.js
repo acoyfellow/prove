@@ -1,33 +1,417 @@
 import { engine } from './engine.js';
 import images from './images.js';
 import { page } from './page.js';
+import drawSrc from './draw.js';
 import css from './style.js';
 import shell from './shell.js';
 
-const { openLink } = engine(images);
+const { openLink, parseLink, parseCOSM } = engine(images);
 const script = `(${page})((${engine})(${JSON.stringify(images)}));`.replace(/<\/script/gi, '<\\/script');
 const html = shell.replace('/*CSS*/', () => css).replace('/*JS*/', () => script);
 
 // The SHA-256 of the page that was tested. If these files differ from it, every request fails.
-const BUILD = 'e8e424e4d1a23abcfea6a804acc3647146bf96da527ff0d643414d591b1563e7';
+const BUILD = '6db78debe75df7554819906bb740fc44a213b930dad49b2595f09d7aed028ace';
 const hex = async (t) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 let running;
 
-const CSP = "default-src 'none'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'self'";
+const CSP = "default-src 'none'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://cloudflareinsights.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
 const HSTS = 'max-age=31536000; includeSubDomains; preload';
-const json = (body, status = 200) => new Response(JSON.stringify(body, null, 2), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'x-content-type-options': 'nosniff', 'strict-transport-security': HSTS } });
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, HEAD, OPTIONS',
+  'access-control-allow-headers': 'content-type',
+};
+const json = (body, status = 200) => new Response(JSON.stringify(body, null, 2), {
+  status,
+  headers: { 'content-type': 'application/json; charset=utf-8', ...CORS, 'x-content-type-options': 'nosniff', 'strict-transport-security': HSTS },
+});
+const htmlRes = (body, status = 200) => new Response(body, {
+  status,
+  headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP, 'strict-transport-security': HSTS, 'x-build': BUILD, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' },
+});
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const safeJson = (v) => JSON.stringify(v).replace(/</g, '\\u003c');
+const randHex = (n = 4) => [...crypto.getRandomValues(new Uint8Array(Math.ceil(n / 2)))].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, n);
+
+function validateReceipt(body) {
+  if (!body || typeof body !== 'object') return 'receipt body must be a JSON object';
+  if (body.schema !== 'prove.receipt.v1') return 'schema must be prove.receipt.v1';
+  if (!['pr', 'fleet'].includes(body.lane)) return 'lane must be pr or fleet';
+  if (!['PASS', 'FAIL', 'CHALLENGED'].includes(body.status)) return 'status must be PASS, FAIL, or CHALLENGED';
+  if (!body.target || typeof body.target !== 'object') return 'target is required';
+  if (!body.baseResult || !body.headResult) return 'baseResult and headResult are required';
+  if (!Array.isArray(body.blindedControls)) return 'blindedControls must be an array';
+  if (!Array.isArray(body.limitations) || body.limitations.length === 0) return 'limitations must list what was not tested';
+  if (typeof body.cosm2Wire !== 'string' || !body.cosm2Wire.length || body.cosm2Wire.length > 220) return 'cosm2Wire must be a string <= 220 bytes';
+  try {
+    const parsed = parseCOSM(body.cosm2Wire);
+    if (!parsed || !parsed.root) return 'cosm2Wire failed to parse';
+  } catch (e) {
+    return 'invalid cosm2Wire: ' + e.message;
+  }
+  const caught = body.blindedControls.filter((c) => c && c.caught === true).length;
+  if (body.status === 'PASS' && (body.blindedControls.length === 0 || caught !== body.blindedControls.length)) {
+    return `PASS requires all blindedControls to be caught (${caught}/${body.blindedControls.length})`;
+  }
+  return null;
+}
+
+function updateWireChallenged(wire, challengeCount) {
+  const next = wire
+    .replace(/\bm Status (PASS|FAIL|CHALLENGED)\b/, 'm Status CHALLENGED')
+    .replace(/\bm Challenges \d+\b/, `m Challenges ${challengeCount}`);
+  if (next.length <= 220) {
+    try { parseCOSM(next); return next; } catch {}
+  }
+  return wire;
+}
+
+function renderReceiptPage(row, payload, challenges) {
+  const status = row.status;
+  const statusCls = status === 'PASS' ? 'good' : 'bad';
+  const targetName = typeof payload.target === 'object' ? (payload.target.name || row.target) : row.target;
+  const controls = Array.isArray(payload.blindedControls) ? payload.blindedControls : [];
+  const caught = controls.filter((c) => c && c.caught).length;
+  const tested = Array.isArray(payload.tested) ? payload.tested : [];
+  const limitations = Array.isArray(payload.limitations) ? payload.limitations : [];
+  const fl = payload.firstlight || {};
+  const facts = [
+    ['Receipt', row.id],
+    ['Lane', row.lane],
+    ['Target', targetName],
+    ['Published', row.created_at],
+    [row.lane === 'pr' ? 'Before' : 'Quiet', payload.baseResult?.verdict || '—'],
+    [row.lane === 'pr' ? 'After' : 'Hostile', payload.headResult?.verdict || '—'],
+    ['Broken copies', `${caught}/${controls.length} caught`],
+    ['Firstlight', fl.claimId ? `${fl.status} ${fl.claimId}. Covers ${fl.scope || 'the engine'}.` : 'Not attested'],
+    ['Engine', payload.engine?.sha256 ? payload.engine.sha256.slice(0, 16) : '—'],
+  ];
+  if (payload.digest) facts.push(['Digest', payload.digest.slice(0, 16)]);
+  if (row.lane === 'fleet' && payload.target?.imageBytes) {
+    facts.push(['Program', `${Number(payload.target.imageBytes).toLocaleString('en-US')} bytes of ${payload.target.isa || 'rv32i'}`]);
+  }
+
+  const controlsHtml = controls.map((c) => `<li><span>${esc(c.defect || c.id)}</span><span class="${c.caught ? 'good' : 'bad'}">${c.caught ? 'caught' : 'got past'}</span></li>`).join('');
+  const testedHtml = tested.map((t) => `<li>${esc(t)}</li>`).join('');
+  const limitsHtml = limitations.map((t) => `<li>${esc(t)}</li>`).join('');
+  const factsHtml = facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+  const challengesHtml = challenges.map((c) =>
+    `<li><div class="chg-head"><span class="bad">CHALLENGED</span> <strong>${esc(c.author)}</strong> <span class="mut">${esc(c.created_at)}</span></div><p class="chg-sum">${esc(c.summary)}</p><pre class="chg-repro">${esc(c.repro)}</pre></li>`
+  ).join('');
+
+  const pageScript = `
+${parseCOSM.toString()}
+${drawSrc}
+const RECEIPT_ID = ${safeJson(row.id)};
+let WIRE = ${safeJson(row.cosm2_wire)};
+const $ = (id) => document.getElementById(id);
+const paintCard = () => {
+  const canvas = $('r-card');
+  if (!canvas) return;
+  const hits = drawCard(canvas, WIRE);
+  canvas.onclick = (e) => {
+    if (hits.some((h) => h.id === 'challenge' && e.offsetX >= h.x && e.offsetX <= h.x + h.w && e.offsetY >= h.y && e.offsetY <= h.y + h.h)) {
+      openChallenge(true);
+    }
+  };
+};
+function openChallenge(on) {
+  const form = $('chg-form');
+  form.hidden = !on;
+  $('chg-open').setAttribute('aria-expanded', String(on));
+  if (on) { $('chg-author').focus({ preventScroll: true }); form.scrollIntoView({ block: 'center' }); }
+}
+$('chg-open').onclick = () => openChallenge($('chg-form').hidden);
+$('copy-cli').onclick = async () => {
+  const cmd = 'node prove.mjs verify ' + location.href;
+  try { await navigator.clipboard.writeText(cmd); $('r-said').textContent = 'Copied: ' + cmd; }
+  catch { $('r-said').textContent = cmd; }
+};
+$('chg-submit').onclick = async () => {
+  const author = $('chg-author').value.trim();
+  const summary = $('chg-summary').value.trim();
+  const repro = $('chg-repro').value.trim();
+  const out = $('chg-out');
+  if (!author || !summary || !repro) { out.textContent = 'Please fill in author, summary, and repro.'; return; }
+  $('chg-submit').disabled = true;
+  out.textContent = 'Recording challenge in D1…';
+  try {
+    const res = await fetch('/api/receipts/' + encodeURIComponent(RECEIPT_ID) + '/challenge', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ author, summary, repro }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Challenge failed');
+    $('r-verdict').textContent = 'CHALLENGED';
+    $('r-verdict').className = 'verdict bad';
+    const list = $('chg-list');
+    const li = document.createElement('li');
+    const head = document.createElement('div'); head.className = 'chg-head';
+    const b = document.createElement('span'); b.className = 'bad'; b.textContent = 'CHALLENGED';
+    const st = document.createElement('strong'); st.textContent = ' ' + author + ' ';
+    const tm = document.createElement('span'); tm.className = 'mut'; tm.textContent = new Date().toISOString();
+    head.append(b, st, tm);
+    const p = document.createElement('p'); p.className = 'chg-sum'; p.textContent = summary;
+    const pre = document.createElement('pre'); pre.className = 'chg-repro'; pre.textContent = repro;
+    li.append(head, p, pre);
+    list.prepend(li);
+    $('chg-box').hidden = false;
+    const count = list.children.length;
+    WIRE = WIRE.replace(/\\bm Status (PASS|FAIL|CHALLENGED)\\b/, 'm Status CHALLENGED').replace(/\\bm Challenges \\d+\\b/, 'm Challenges ' + count);
+    $('r-wire').textContent = WIRE;
+    $('r-bytes').textContent = 'The whole card is ' + WIRE.length + ' bytes of COSM/2:';
+    paintCard();
+    $('chg-summary').value = '';
+    $('chg-repro').value = '';
+    out.textContent = 'Challenge recorded (' + data.challengeId + '). Receipt status is now CHALLENGED.';
+  } catch (e) {
+    out.textContent = e.message;
+  } finally {
+    $('chg-submit').disabled = false;
+  }
+};
+addEventListener('resize', paintCard);
+await (document.fonts?.load ? Promise.all([document.fonts.load('400 17px "Google Sans Flex"'), document.fonts.load('600 17px "Google Sans Flex"')]).catch(() => {}) : 0);
+paintCard();
+document.documentElement.dataset.ready = '1';
+`.replace(/<\/script/gi, '<\\/script');
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(row.id)} · prove receipt (${esc(status)})</title>
+<meta name="description" content="Permanent verifiable receipt ${esc(row.id)} on prove.customer0.dev">
+<meta name="theme-color" content="#141312">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M12 34 27 49 54 17' fill='none' stroke='%23f38020' stroke-width='10'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Code&amp;family=Google+Sans+Flex:wght@400;600&amp;display=swap">
+<style>${css}
+.chg-head{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:baseline}
+.mut{color:var(--mut);font-size:15px}
+.chg-sum{margin-top:8px}
+.chg-repro{margin-top:10px;padding:14px 16px;border:1px solid var(--line);background:var(--bg);font:400 14px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.field textarea{display:block;width:100%;min-height:92px;margin-top:8px;padding:12px 14px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:400 15px/1.5 var(--mono);resize:vertical}
+.field textarea:hover{border-color:var(--mut)}
+</style>
+</head>
+<body>
+<div class="page">
+<header class="top"><a class="name" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M12 34 27 49 54 17" fill="none" stroke="#f38020" stroke-width="10"/></svg>prove</a><span class="mut">Permanent D1 receipt · zero login</span></header>
+<main>
+<section class="receipt" style="margin-top:48px">
+<h3>Receipt</h3>
+<p class="verdict ${statusCls}" id="r-verdict" role="status">${esc(status)}</p>
+<p class="claim">${esc(payload.claim || '')}</p>
+<div class="two">
+  <div>
+    <div class="card"><canvas id="r-card"></canvas></div>
+    <p class="wire"><span id="r-bytes">The whole card is ${row.cosm2_wire.length} bytes of COSM/2:</span><code id="r-wire">${esc(row.cosm2_wire)}</code></p>
+  </div>
+  <dl class="facts">${factsHtml}</dl>
+</div>
+<div class="sub"><h3>Blinded controls</h3><ul class="list">${controlsHtml}</ul></div>
+<div class="did"><h3>What was tested</h3><ul class="points">${testedHtml}</ul></div>
+<div class="not"><h3>What was NOT tested</h3><ul class="points">${limitsHtml}</ul></div>
+<div class="acts">
+  <button type="button" class="go" id="chg-open" aria-expanded="false">Challenge this result</button>
+  <a class="link" href="/api/receipts/${encodeURIComponent(row.id)}" download="${esc(row.id)}.json">Download receipt.json</a>
+  <button type="button" class="link" id="copy-cli">Copy CLI verify</button>
+</div>
+<p class="said" id="r-said" role="status"></p>
+<form class="form" id="chg-form" hidden>
+  <h3>Submit a challenge</h3>
+  <p class="hint">Anyone can challenge a published receipt. Submitting records your counterexample in D1 and flips this receipt to CHALLENGED.</p>
+  <div class="fields">
+    <label class="field">Author<input id="chg-author" name="author" placeholder="your-handle" autocomplete="off"></label>
+    <label class="field">Summary<input id="chg-summary" name="summary" placeholder="Short description of what broke" autocomplete="off"></label>
+    <label class="field wide">Repro command or counterexample<textarea id="chg-repro" name="repro" placeholder="Exact command, input, or patch that breaks the claim"></textarea></label>
+  </div>
+  <div class="run"><button type="button" class="go" id="chg-submit">Record challenge</button><p class="said" id="chg-out" role="status"></p></div>
+</form>
+<div class="sub" id="chg-box"${challenges.length ? '' : ' hidden'}>
+  <h3>Challenges</h3>
+  <ul class="tried" id="chg-list">${challengesHtml}</ul>
+</div>
+</section>
+</main>
+<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
+</div>
+<script type="module">${pageScript}</script>
+</body>
+</html>`;
+}
+
+function renderNotFound(id) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Receipt not found · prove</title>
+<meta name="theme-color" content="#141312">
+<style>${css}</style>
+</head>
+<body>
+<div class="page">
+<header class="top"><a class="name" href="/"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M12 34 27 49 54 17" fill="none" stroke="#f38020" stroke-width="10"/></svg>prove</a></header>
+<main>
+<h1>Receipt not found.</h1>
+<p class="lead">No persisted or replayable receipt exists for <code>${esc(id)}</code>.</p>
+<div class="acts"><a class="go" href="/" style="display:inline-flex;align-items:center;text-decoration:none">Back to prove</a></div>
+</main>
+</div>
+</body>
+</html>`;
+}
 
 export default {
-  async fetch(request) {
-    const url = new URL(request.url), api = /\/api\/receipt\/([^/]+)$/.exec(url.pathname);
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const method = request.method;
     running ??= await hex(html);
-    if (running !== BUILD) return json({ error: 'not the tested build: ' + (await Promise.all([engine, page, css, shell].map((f) => hex(String(f))))).map((h) => h.slice(0, 8)).join(' ') }, 500);
-    if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'only GET works here' }, 405);
-    if (api) {
-      // Nothing is stored. The server runs the settings in the link and reports what it finds.
-      try { return json(openLink(api[1].replace(/\.json$/, '') + url.search)); }
+    if (running !== BUILD) {
+      return json({ error: 'not the tested build: ' + (await Promise.all([engine, page, css, shell].map((f) => hex(String(f))))).map((h) => h.slice(0, 8)).join(' ') }, 500);
+    }
+
+    if (method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: CORS });
+    }
+
+    // ---- D1 Persisted Receipts API ----
+    if (url.pathname === '/api/receipts') {
+      if (!env?.DB) return json({ error: 'D1 database binding DB is not configured' }, 500);
+      if (method === 'GET') {
+        const { results } = await env.DB.prepare(
+          'SELECT id, lane, status, target, created_at FROM receipts ORDER BY created_at DESC LIMIT 20'
+        ).all();
+        return json({ ok: true, receipts: results || [] });
+      }
+      if (method === 'POST') {
+        let body;
+        try { body = await request.json(); } catch { return json({ error: 'invalid JSON body' }, 400); }
+        const err = validateReceipt(body);
+        if (err) return json({ error: err }, 400);
+
+        let id = typeof body.id === 'string' && /^[A-Za-z0-9._-]{4,96}$/.test(body.id)
+          ? body.id
+          : `${body.lane}-${randHex(8)}`;
+
+        const existing = await env.DB.prepare('SELECT id FROM receipts WHERE id = ?').bind(id).first();
+        if (existing) {
+          const suffix = /-([0-9a-f]{10})$/.exec(id);
+          id = suffix
+            ? `${id.slice(0, -11)}-${randHex(4)}-${suffix[1]}`
+            : `${id}-${randHex(6)}`;
+        }
+
+        const payload = { ...body, id };
+        const target = typeof body.target === 'string' ? body.target : String(body.target.name || body.lane);
+        const createdAt = new Date().toISOString();
+
+        await env.DB.prepare(
+          'INSERT INTO receipts (id, lane, status, target, cosm2_wire, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        ).bind(id, body.lane, body.status, target, body.cosm2Wire, JSON.stringify(payload), createdAt).run();
+
+        const origin = url.origin.includes('localhost') || url.origin.includes('127.0.0.1') ? url.origin : 'https://prove.customer0.dev';
+        return json({ ok: true, id, url: `${origin}/r/${id}` }, 201);
+      }
+      return json({ error: 'method not allowed' }, 405);
+    }
+
+    const chgMatch = /^\/api\/receipts\/([^/]+)\/challenge$/.exec(url.pathname);
+    if (chgMatch) {
+      if (!env?.DB) return json({ error: 'D1 database binding DB is not configured' }, 500);
+      if (method !== 'POST') return json({ error: 'only POST works here' }, 405);
+      const receiptId = decodeURIComponent(chgMatch[1]);
+      let body;
+      try { body = await request.json(); } catch { return json({ error: 'invalid JSON body' }, 400); }
+      const author = typeof body?.author === 'string' ? body.author.trim() : '';
+      const summary = typeof body?.summary === 'string' ? body.summary.trim() : '';
+      const repro = typeof body?.repro === 'string' ? body.repro.trim() : '';
+      if (!author || author.length > 120) return json({ error: 'author is required (1-120 chars)' }, 400);
+      if (!summary || summary.length > 1000) return json({ error: 'summary is required (1-1000 chars)' }, 400);
+      if (!repro || repro.length > 4000) return json({ error: 'repro is required (1-4000 chars)' }, 400);
+
+      const row = await env.DB.prepare('SELECT id, cosm2_wire FROM receipts WHERE id = ?').bind(receiptId).first();
+      if (!row) return json({ error: 'receipt not found' }, 404);
+
+      const challengeId = 'chg-' + randHex(12);
+      const createdAt = new Date().toISOString();
+      await env.DB.prepare(
+        'INSERT INTO challenges (id, receipt_id, author, summary, repro, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).bind(challengeId, receiptId, author, summary, repro, createdAt).run();
+
+      const countRow = await env.DB.prepare('SELECT COUNT(*) AS n FROM challenges WHERE receipt_id = ?').bind(receiptId).first();
+      const nextWire = updateWireChallenged(row.cosm2_wire, Number(countRow?.n || 1));
+
+      await env.DB.prepare(
+        'UPDATE receipts SET status = ?, cosm2_wire = ? WHERE id = ?'
+      ).bind('CHALLENGED', nextWire, receiptId).run();
+
+      return json({ ok: true, challengeId, status: 'CHALLENGED' }, 201);
+    }
+
+    const oneMatch = /^\/api\/receipts\/([^/]+)$/.exec(url.pathname);
+    if (oneMatch) {
+      if (!env?.DB) return json({ error: 'D1 database binding DB is not configured' }, 500);
+      if (method !== 'GET' && method !== 'HEAD') return json({ error: 'only GET works here' }, 405);
+      const receiptId = decodeURIComponent(oneMatch[1]).replace(/\.json$/, '');
+      const row = await env.DB.prepare(
+        'SELECT id, lane, status, target, cosm2_wire, payload_json, created_at FROM receipts WHERE id = ?'
+      ).bind(receiptId).first();
+      if (!row) return json({ error: 'receipt not found' }, 404);
+      const { results: challenges } = await env.DB.prepare(
+        'SELECT id, receipt_id, author, summary, repro, created_at FROM challenges WHERE receipt_id = ? ORDER BY created_at DESC'
+      ).bind(receiptId).all();
+      const payload = JSON.parse(row.payload_json);
+      return json({
+        ...payload,
+        id: row.id,
+        status: row.status,
+        cosm2Wire: row.cosm2_wire,
+        created_at: row.created_at,
+        challenges: challenges && challenges.length ? challenges : (payload.challenges || []),
+        persisted: true,
+      });
+    }
+
+    // ---- Legacy stateless replay API ----
+    const legacyApi = /^\/api\/receipt\/([^/]+)$/.exec(url.pathname);
+    if (legacyApi) {
+      if (method !== 'GET' && method !== 'HEAD') return json({ error: 'only GET works here' }, 405);
+      try { return json(openLink(legacyApi[1].replace(/\.json$/, '') + url.search)); }
       catch (e) { return json({ error: e.message }, 400); }
     }
-    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP, 'strict-transport-security': HSTS, 'x-build': BUILD, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' } });
+
+    if (method !== 'GET' && method !== 'HEAD') return json({ error: 'only GET works here' }, 405);
+
+    // ---- Permanent /r/:id page (D1 first, fallback to stateless replay) ----
+    const rMatch = /^\/r\/([^/]+)$/.exec(url.pathname);
+    if (rMatch) {
+      const id = decodeURIComponent(rMatch[1]);
+      if (env?.DB) {
+        const row = await env.DB.prepare(
+          'SELECT id, lane, status, target, cosm2_wire, payload_json, created_at FROM receipts WHERE id = ?'
+        ).bind(id).first();
+        if (row) {
+          const { results: challenges } = await env.DB.prepare(
+            'SELECT id, receipt_id, author, summary, repro, created_at FROM challenges WHERE receipt_id = ? ORDER BY created_at DESC'
+          ).bind(id).all();
+          const payload = JSON.parse(row.payload_json);
+          return htmlRes(renderReceiptPage(row, payload, challenges || []));
+        }
+      }
+      try {
+        parseLink(id + url.search);
+        return htmlRes(html);
+      } catch {
+        return htmlRes(renderNotFound(id), 404);
+      }
+    }
+
+    return htmlRes(html);
   },
 };
