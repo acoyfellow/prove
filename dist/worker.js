@@ -5,6 +5,8 @@ import drawSrc from './draw.js';
 import css from './style.js';
 import shell from './shell.js';
 import specMd from './spec.js';
+import { requireProveReceipt } from './cloudflare-gate.js';
+import { sha256, importPrivateKey, importPublicKey, signReceipt, encodeReceiptHeader, decodeReceiptHeader } from './ed25519-verify.js';
 
 const { openLink, parseLink, parseCOSM } = engine(images);
 const script = `(${page})((${engine})(${JSON.stringify(images)}));`.replace(/<\/script/gi, '<\\/script');
@@ -20,11 +22,11 @@ const HSTS = 'max-age=31536000; includeSubDomains; preload';
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, HEAD, OPTIONS',
-  'access-control-allow-headers': 'content-type',
+  'access-control-allow-headers': 'content-type, x-prove-receipt, x-prove-public-key',
 };
-const json = (body, status = 200) => new Response(JSON.stringify(body, null, 2), {
+const json = (body, status = 200, extraHeaders = {}) => new Response(JSON.stringify(body, null, 2), {
   status,
-  headers: { 'content-type': 'application/json; charset=utf-8', ...CORS, 'x-content-type-options': 'nosniff', 'strict-transport-security': HSTS },
+  headers: { 'content-type': 'application/json; charset=utf-8', ...CORS, 'x-content-type-options': 'nosniff', 'strict-transport-security': HSTS, ...extraHeaders },
 });
 const htmlRes = (body, status = 200) => new Response(body, {
   status,
@@ -308,6 +310,63 @@ function renderNotFound(id) {
 </html>`;
 }
 
+
+// ---- "No Receipt, No Key" Live Admission Gate (/api/admit) ----
+const DEMO_SEED_LABEL = 'prove.customer0.dev/demo-only-public-test-keypair-v1';
+const DEMO_WARNING = 'demo-only public test keypair — not for production secrets';
+const DEMO_KEY_ID = 'ed25519_1df1fca531c9edd1';
+const DEMO_PUBLIC_KEY_PEM = [
+  '-----BEGIN PUBLIC KEY-----',
+  'MCowBQYDK2VwAyEA5qcRgzaX0j+dvdMepxixlZ0rOY7y0ImikuwGUNrTqZE=',
+  '-----END PUBLIC KEY-----',
+].join('\n');
+
+let demoPrivKeyPromise = null;
+let demoPubKeyPromise = null;
+const getDemoPrivateKey = () => (demoPrivKeyPromise ??= sha256(DEMO_SEED_LABEL).then((seed) => importPrivateKey(seed)));
+const getDemoPublicKey = () => (demoPubKeyPromise ??= importPublicKey(DEMO_PUBLIC_KEY_PEM));
+
+async function getD1Challenges(env, rawReceipt) {
+  if (!env?.DB) return [];
+  let decoded;
+  try {
+    decoded = typeof rawReceipt === 'string' ? decodeReceiptHeader(rawReceipt) : rawReceipt;
+  } catch {
+    return [];
+  }
+  const receiptId = typeof decoded?.id === 'string' ? decoded.id.trim() : '';
+  if (!receiptId) return [];
+  try {
+    const row = await env.DB.prepare('SELECT id, status FROM receipts WHERE id = ?').bind(receiptId).first();
+    if (row && row.status === 'CHALLENGED') {
+      return [{ id: 'd1:' + row.id, status: 'open', reason: 'Receipt status is CHALLENGED in D1' }];
+    }
+  } catch {
+    // Non-fatal D1 lookup failure; fall through to inline challenges
+  }
+  return [];
+}
+
+async function extractLane(request) {
+  try {
+    const hdr = request.headers.get('x-prove-receipt');
+    if (hdr && hdr.trim()) {
+      const r = decodeReceiptHeader(hdr.trim());
+      return r?.lane || r?.subject?.lane || r?.subject?.kind || 'pr';
+    }
+    const ct = request.headers.get('content-type') || '';
+    if (ct.toLowerCase().includes('application/json')) {
+      const body = await request.clone().json();
+      const raw = body?.params?._meta?.proveReceipt ?? body?._meta?.proveReceipt;
+      if (raw) {
+        const r = typeof raw === 'string' ? decodeReceiptHeader(raw) : raw;
+        return r?.lane || r?.subject?.lane || r?.subject?.kind || 'pr';
+      }
+    }
+  } catch {}
+  return 'pr';
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -319,6 +378,131 @@ export default {
 
     if (method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS });
+    }
+
+    // ---- "No Receipt, No Key" Live Admission Gate ----
+    if (url.pathname === '/api/admit/demo-sign') {
+      if (method !== 'POST') return json({ ok: false, error: 'only POST works here' }, 405);
+      let body = {};
+      const ct = request.headers.get('content-type') || '';
+      if (ct.toLowerCase().includes('application/json')) {
+        try { body = await request.json() || {}; } catch { return json({ ok: false, error: 'invalid JSON body' }, 400); }
+      }
+      const lane = body.lane === 'fleet' ? 'fleet' : 'pr';
+      const receiptId = typeof body.id === 'string' && /^[A-Za-z0-9._-]{4,96}$/.test(body.id)
+        ? body.id
+        : `demo-${lane}-${randHex(8)}`;
+      const now = Date.now();
+      const issuedAt = new Date(now).toISOString();
+      const expiresAt = new Date(now + 3600_000).toISOString();
+      const cosmCard = `COSM/2|card|v:PASS|id:${receiptId}|lane:${lane}|ctrl:3/3|lim:1`.slice(0, 220);
+      const payload = {
+        id: receiptId,
+        lane,
+        issuedAt,
+        expiresAt,
+        issuer: 'prove.customer0.dev',
+        subject: typeof body.subject === 'object' && body.subject ? body.subject : { kind: lane, ref: 'acoyfellow/prove@main' },
+        verdict: 'PASS',
+        controls: { blinded: true, planted: 3, caught: 3, ids: ['ctrl-01', 'ctrl-02', 'ctrl-03'] },
+        limitations: Array.isArray(body.limitations) && body.limitations.length
+          ? body.limitations
+          : ['Demo-only receipt signed with public test keypair; not for production secrets.'],
+        cosmCard,
+      };
+      const privKey = await getDemoPrivateKey();
+      const signed = await signReceipt(payload, privKey, { keyId: DEMO_KEY_ID });
+      const finalReceipt = body.challenged === true
+        ? { ...signed, challenges: [{ id: 'chg-demo-' + randHex(6), status: 'open', reason: 'Demo counterexample filed', filedAt: issuedAt }] }
+        : signed;
+      const header = encodeReceiptHeader(finalReceipt);
+      const tampered = { ...signed, id: signed.id.slice(0, -1) + (signed.id.endsWith('x') ? 'y' : 'x') };
+      const tamperedHeader = encodeReceiptHeader(tampered);
+      const origin = url.origin.includes('localhost') || url.origin.includes('127.0.0.1') ? url.origin : 'https://prove.customer0.dev';
+      return json({
+        ok: true,
+        warning: DEMO_WARNING,
+        keyId: DEMO_KEY_ID,
+        publicKeyPem: DEMO_PUBLIC_KEY_PEM,
+        receipt: finalReceipt,
+        header,
+        tamperedHeader,
+        curl: `curl -sS -X POST ${origin}/api/admit -H "X-Prove-Receipt: ${header}"`,
+      });
+    }
+
+    if (url.pathname === '/api/admit') {
+      const origin = url.origin.includes('localhost') || url.origin.includes('127.0.0.1') ? url.origin : 'https://prove.customer0.dev';
+      if (method === 'GET' || method === 'HEAD') {
+        return json({
+          ok: true,
+          endpoint: `${origin}/api/admit`,
+          title: 'No Receipt, No Key — Live Ed25519 Admission Gate',
+          warning: DEMO_WARNING,
+          demoKeyId: DEMO_KEY_ID,
+          demoPublicKeyPem: DEMO_PUBLIC_KEY_PEM,
+          productionNote: 'Production callers pass their own Ed25519 public key via X-Prove-Public-Key header or JSON body { publicKeyPem }.',
+          curl: {
+            missingReceipt: `curl -sS -i -X POST ${origin}/api/admit`,
+            demoSign: `curl -sS -X POST ${origin}/api/admit/demo-sign`,
+            validReceipt: `R=$(curl -sS -X POST ${origin}/api/admit/demo-sign | jq -r .header) && curl -sS -i -X POST ${origin}/api/admit -H "X-Prove-Receipt: $R"`,
+            tamperedReceipt: `R=$(curl -sS -X POST ${origin}/api/admit/demo-sign | jq -r .tamperedHeader) && curl -sS -i -X POST ${origin}/api/admit -H "X-Prove-Receipt: $R"`,
+            challengedReceipt: `R=$(curl -sS -X POST ${origin}/api/admit/demo-sign -H "content-type: application/json" -d '{"challenged":true}' | jq -r .header) && curl -sS -i -X POST ${origin}/api/admit -H "X-Prove-Receipt: $R"`,
+          },
+        });
+      }
+      if (method !== 'POST') return json({ ok: false, error: 'only GET and POST work here' }, 405);
+
+      let customKey = request.headers.get('x-prove-public-key')?.trim() || '';
+      if (!customKey) {
+        const ct = request.headers.get('content-type') || '';
+        if (ct.toLowerCase().includes('application/json')) {
+          try {
+            const b = await request.clone().json();
+            if (typeof b?.publicKeyPem === 'string' && b.publicKeyPem.trim()) {
+              customKey = b.publicKeyPem.trim();
+            }
+          } catch {}
+        }
+      }
+      if (customKey) customKey = customKey.replace(/\\n/g, '\n');
+
+      const gateConfig = customKey
+        ? { publicKeyPem: customKey, maxAgeSecs: 3600, rejectChallenged: true, getChallenges: (raw) => getD1Challenges(env, raw) }
+        : { publicKey: await getDemoPublicKey(), maxAgeSecs: 3600, rejectChallenged: true, getChallenges: (raw) => getD1Challenges(env, raw) };
+
+      const gate = requireProveReceipt(gateConfig);
+      const result = await gate.check(request);
+
+      if (!result.ok) {
+        if (result.code === 'MISSING_RECEIPT') {
+          return json(
+            { ok: false, error: 'ADMISSION_DENIED', code: 'ADMISSION_DENIED', reason: 'missing_receipt', verifyMs: result.verifyMs ?? 0 },
+            403,
+            { 'x-prove-status': 'DENIED', 'x-prove-reason': 'ADMISSION_DENIED' }
+          );
+        }
+        return json(
+          { ok: false, error: 'ADMISSION_DENIED', code: result.code, reason: result.reason, verifyMs: result.verifyMs ?? 0 },
+          403,
+          { 'x-prove-status': 'DENIED', 'x-prove-reason': result.code }
+        );
+      }
+
+      const lane = await extractLane(request);
+      return json(
+        {
+          ok: true,
+          admitted: true,
+          verifyMs: result.verifyMs,
+          receiptId: result.receiptId,
+          lane,
+          controls: result.controls,
+          message: 'Key granted — receipt verified.',
+        },
+        200,
+        { 'x-prove-status': 'PASS', 'x-prove-receipt-id': result.receiptId }
+      );
     }
 
     // ---- D1 Persisted Receipts API ----
