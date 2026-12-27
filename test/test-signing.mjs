@@ -1,6 +1,12 @@
 // Runs the built Worker with an ephemeral key and the real D1 schema (in SQLite). Needs Node 22.13+.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { generateKeyPair, verifyReceipt, decodeReceiptHeader, encodeReceiptHeader } from "../src/ed25519-verify.mjs";
 import { loadSigner } from "../src/signing.mjs";
@@ -25,7 +31,8 @@ const makeDb = () => {
   };
 };
 const kp = await generateKeyPair();
-const env = { DB: makeDb(), PROVE_SIGNING_KEY: kp.privateKeyPem };
+const env = { DB: makeDb(), PROVE_SIGNING_KEY: kp.privateKeyPem, PROVE_PUBLISH_TOKEN: "test-publish-token" };
+const auth = { authorization: `Bearer ${env.PROVE_PUBLISH_TOKEN}` };
 const call = async (path, { body, headers = {}, method = body === undefined ? "GET" : "POST", e = env } = {}) => {
   const res = await worker.fetch(new Request("https://prove.customer0.dev" + path, {
     method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
@@ -43,7 +50,7 @@ const test = async (name, fn) => {
 console.log("Running production signing suite...\n");
 
 const pub = (await call("/api/pubkey")).body;
-const posted = await call("/api/receipts", { body: runPr({ seed: 7 }) });
+const posted = await call("/api/receipts", { body: runPr({ seed: 7 }), headers: auth });
 const { receipt, header } = posted.body;
 
 await test("/api/pubkey returns the production public key and nothing private", () => {
@@ -95,7 +102,7 @@ await test("gate refuses demo-signed receipts, even when the caller supplies the
 });
 await test("submitters cannot set the signed verdict, issuer, time, controls or signature", async () => {
   const forged = { ...runPr({ seed: 8 }), status: "FAIL", verdict: "PASS", issuer: "evil", issuedAt: "2020-01-01T00:00:00.000Z", expiresAt: "2099-01-01T00:00:00.000Z", controls: { blinded: true, planted: 99, caught: 99 }, signature: receipt.signature };
-  const { receipt: r } = (await call("/api/receipts", { body: forged })).body;
+  const { receipt: r } = (await call("/api/receipts", { body: forged, headers: auth })).body;
   assert.equal(r.verdict, "FAIL");
   assert.equal(r.issuer, "prove.customer0.dev");
   assert.ok(Date.now() - Date.parse(r.issuedAt) < 60_000);
@@ -134,6 +141,80 @@ await test("without the secret the Worker says demo and stores receipts unsigned
   const r = await call("/api/receipts", { body: runPr({ seed: 7 }), e });
   assert.equal(r.status, 201);
   assert.equal(r.body.sig, undefined);
+});
+
+const DENIED = { ok: false, error: "unauthorized: valid Bearer token required to publish receipts" };
+const count = async (e) => (await e.DB.prepare("SELECT COUNT(*) AS n FROM receipts").first()).n;
+const publish = (e, headers = {}) => call("/api/receipts", { body: runPr({ seed: 9 }), headers, e });
+
+await test("publishing without a token returns 401 and stores nothing", async () => {
+  const e = { ...env, DB: makeDb() };
+  const r = await publish(e);
+  assert.equal(r.status, 401);
+  assert.deepEqual(r.body, DENIED);
+  assert.equal(await count(e), 0);
+});
+await test("publishing with a wrong or malformed token returns 401 and stores nothing", async () => {
+  const e = { ...env, DB: makeDb() }, t = env.PROVE_PUBLISH_TOKEN;
+  const wrong = ["Bearer nope", "Bearer", "Bearer ", `Bearer ${t}x`, `Bearer ${t.slice(0, -1)}`, `Bearer ${t} x`, `Basic ${t}`, t, "Bearer undefined"].map((authorization) => ({ authorization }));
+  for (const h of [...wrong, { "x-prove-publish-token": "nope" }, { "x-prove-publish-token": "" }]) {
+    const r = await publish(e, h);
+    assert.equal(r.status, 401, JSON.stringify(h));
+    assert.deepEqual(r.body, DENIED);
+  }
+  assert.equal(await count(e), 0);
+});
+await test("a signing key with no usable publish token returns 503, whatever the caller sends", async () => {
+  for (const token of [undefined, "", "  "]) {
+    const e = { DB: makeDb(), PROVE_SIGNING_KEY: kp.privateKeyPem, PROVE_PUBLISH_TOKEN: token };
+    for (const h of [{}, auth, { authorization: "Bearer undefined" }]) {
+      const r = await publish(e, h);
+      assert.equal(r.status, 503);
+      assert.deepEqual(r.body, { ok: false, error: "publish token not configured" });
+    }
+    assert.equal(await count(e), 0);
+  }
+});
+await test("the right token publishes a signed receipt from either header", async () => {
+  const e = { ...env, DB: makeDb() };
+  for (const h of [auth, { "x-prove-publish-token": env.PROVE_PUBLISH_TOKEN }]) {
+    const r = await publish(e, h);
+    assert.equal(r.status, 201);
+    assert.equal((await verifyReceipt(r.body.receipt, { publicKeyPem: pub.publicKeyPem })).ok, true);
+  }
+  assert.equal(await count(e), 2);
+});
+await test("a publish token is enforced even without a signing key", async () => {
+  const e = { DB: makeDb(), PROVE_PUBLISH_TOKEN: env.PROVE_PUBLISH_TOKEN };
+  assert.equal((await publish(e)).status, 401);
+  assert.equal((await publish(e, auth)).status, 201);
+});
+await test("reading, pubkey, admit and challenge need no token, even when it is not configured", async () => {
+  const seeded = { ...env, DB: makeDb() };
+  const { id, header: h } = (await publish(seeded, auth)).body;
+  for (const e of [seeded, { ...seeded, PROVE_PUBLISH_TOKEN: undefined }]) {
+    assert.equal((await call("/api/receipts", { e })).body.receipts.length, 1);
+    assert.equal((await call("/api/receipts/" + id, { e })).status, 200);
+    assert.equal((await call("/api/pubkey", { e })).body.mode, "production");
+  }
+  assert.equal((await admit(h, {}, seeded)).status, 200);
+  assert.equal((await call(`/api/receipts/${id}/challenge`, { body: { author: "t", summary: "s", repro: "r" }, e: seeded })).status, 201);
+});
+await test("the CLI sends the token and hides it from the code it checks", async () => {
+  const seen = [];
+  const server = createServer((q, r) => { seen.push(q.headers.authorization); q.resume(); r.writeHead(201, { "content-type": "application/json" }); r.end('{"id":"cli-test","url":"u"}'); });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prove-auth-"));
+  try {
+    for (const [name, v] of [["base", "old"], ["head", "new"], ["broken", "bad"]]) {
+      fs.mkdirSync(path.join(dir, name)); fs.writeFileSync(path.join(dir, name, "v"), v);
+    }
+    // The check passes on head only if the token is absent, so a leak turns the receipt into a FAIL.
+    const args = ["pr", "--base", "base", "--head", "head", "--broken", "broken", "--check", 'test -z "$PROVE_PUBLISH_TOKEN" && grep -q new v', "--publish", "--endpoint", `http://127.0.0.1:${server.address().port}`];
+    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL("../cli/prove.mjs", import.meta.url)), ...args], { cwd: dir, env: { ...process.env, PROVE_PUBLISH_TOKEN: env.PROVE_PUBLISH_TOKEN } });
+    assert.equal(JSON.parse(stdout).status, "PASS");
+    assert.deepEqual(seen, [auth.authorization]);
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 console.log(`\nSummary: ${passed}/${passed + failed} tests passed`);

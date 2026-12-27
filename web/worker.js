@@ -23,7 +23,7 @@ const HSTS = 'max-age=31536000; includeSubDomains; preload';
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, HEAD, OPTIONS',
-  'access-control-allow-headers': 'content-type, x-prove-receipt, x-prove-public-key',
+  'access-control-allow-headers': 'content-type, authorization, x-prove-publish-token, x-prove-receipt, x-prove-public-key',
 };
 const json = (body, status = 200, extraHeaders = {}) => new Response(JSON.stringify(body, null, 2), {
   status,
@@ -337,6 +337,27 @@ function getSigner(env) {
   return signerCache.promise;
 }
 
+// Compares SHA-256 digests without an early exit, so timing reveals neither the token's length nor its matching prefix.
+async function sameSecret(a, b) {
+  const [x, y] = await Promise.all([a, b].map(async (t) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))));
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+// Who may publish: returns the refusal, or null to go ahead. Signing without a publish token configured is refused.
+// Only demo mode (no signing key, no publish token) is open, and it stores receipts unsigned.
+async function refusePublish(request, env) {
+  const expected = String(env?.PROVE_PUBLISH_TOKEN ?? '').trim();
+  if (!expected) {
+    return env?.PROVE_SIGNING_KEY === undefined ? null : json({ ok: false, error: 'publish token not configured' }, 503);
+  }
+  const bearer = /^Bearer +(\S+)$/i.exec((request.headers.get('authorization') || '').trim());
+  const given = bearer ? bearer[1] : (request.headers.get('x-prove-publish-token') || '').trim();
+  if (given && await sameSecret(given, expected)) return null;
+  return json({ ok: false, error: 'unauthorized: valid Bearer token required to publish receipts' }, 401, { 'www-authenticate': 'Bearer' });
+}
+
 async function getD1Challenges(env, rawReceipt, strict = false) {
   if (!env?.DB) {
     if (strict) throw new Error('challenge lookup unavailable');
@@ -473,7 +494,7 @@ export default {
           curl: {
             publicKey: `curl -sS ${origin}/api/pubkey`,
             missingReceipt: `curl -sS -i -X POST ${origin}/api/admit`,
-            validReceipt: `R=$(curl -sS -X POST ${origin}/api/receipts -H "content-type: application/json" -d @receipt.json | jq -r .header) && ${admit}`,
+            validReceipt: `R=$(curl -sS -X POST ${origin}/api/receipts -H "authorization: Bearer $PROVE_PUBLISH_TOKEN" -H "content-type: application/json" -d @receipt.json | jq -r .header) && ${admit}`,
             demoReceiptRefused: `R=$(curl -sS -X POST ${origin}/api/admit/demo-sign | jq -r .header) && ${admit}`,
           },
         });
@@ -566,6 +587,10 @@ export default {
 
     // ---- D1 Persisted Receipts API ----
     if (url.pathname === '/api/receipts') {
+      if (method === 'POST') {
+        const refusal = await refusePublish(request, env);
+        if (refusal) return refusal;
+      }
       if (!env?.DB) return json({ error: 'D1 database binding DB is not configured' }, 500);
       if (method === 'GET') {
         const { results } = await env.DB.prepare(

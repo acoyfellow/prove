@@ -21,7 +21,8 @@ const HELP = `prove: check a fix or a program, and let anyone challenge the resu
   prove mcp                             serve these as tools over stdio
   prove ci-init                         print a GitHub Actions workflow
 
-  --publish       POST the receipt to D1 and print its permanent /r/<id> URL
+  --publish       POST the receipt to D1 and print its permanent /r/<id> URL.
+                  Needs PROVE_PUBLISH_TOKEN in the environment
   --endpoint URL  publish target (default ${DEFAULT_ENDPOINT})
   --seed N        change the shuffle and the inputs (default 7)
   --out FILE      also write the receipt to FILE
@@ -29,6 +30,8 @@ const HELP = `prove: check a fix or a program, and let anyone challenge the resu
 
 The receipt goes to stdout and everything else goes to stderr.`;
 
+// The code under check must not see the publish token.
+const checkEnv = () => { const { PROVE_PUBLISH_TOKEN: _token, ...env } = process.env; return env; };
 const say = (s = '') => process.stderr.write(s + '\n');
 function flags(argv) {
   const f = { _: [], broken: [] };
@@ -64,7 +67,7 @@ function runRepo({ base, head, check, broken, seed = 7, targetName }) {
         const p = spawnSync('git', ['apply', '--unsafe-paths', '--directory=' + dir, resolve(c.from)], { cwd: '/', encoding: 'utf8' });
         if (p.status !== 0) throw new Error(`${c.from} does not apply to head: ${p.stderr.trim()}`);
       } else dir = copyTo(c.from);
-      const p = spawnSync(check, { cwd: dir, shell: true, encoding: 'utf8', timeout: 300000 });
+      const p = spawnSync(check, { cwd: dir, shell: true, env: checkEnv(), encoding: 'utf8', timeout: 300000 });
       if (p.error) throw new Error(`the check did not finish: ${p.error.message}`);
       return { ...c, code: p.status, output: hash((p.stdout + p.stderr).replaceAll(dir, '')), tail: (p.stdout + p.stderr).replaceAll(dir, '').trim().slice(-300) };
     });
@@ -116,9 +119,10 @@ function runGitRepo({ repo, base, head, check, broken = [], seed = 7 }) {
 
 async function publishReceipt(r, endpoint = DEFAULT_ENDPOINT) {
   const base = String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+  const token = process.env.PROVE_PUBLISH_TOKEN?.trim();
   const res = await fetch(`${base}/api/receipts`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
     body: JSON.stringify(r),
   });
   let data;
@@ -211,7 +215,7 @@ jobs:
           git worktree add ../base "$BASE_SHA"
           broken=()
           for p in .prove/broken/*.patch; do broken+=(--broken "$p"); done
-          node tools/prove.mjs pr --base ../base --head . --check "$CHECK" "\${broken[@]}" --out receipt.json --publish
+          node tools/prove.mjs pr --base ../base --head . --check "$CHECK" "\${broken[@]}" --out receipt.json
       - name: Check the receipt
         run: node tools/prove.mjs verify receipt.json
       - name: Show the receipt

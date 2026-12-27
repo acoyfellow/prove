@@ -394,11 +394,15 @@ function repoSlug(repo) {
   return { name, slug };
 }
 
+// The code under check must not see the publish token.
+const checkEnv = () => { const { PROVE_PUBLISH_TOKEN: _token, ...env } = process.env; return env; };
+
 export async function publishReceipt(r, endpoint = DEFAULT_ENDPOINT) {
   const base = String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+  const token = process.env.PROVE_PUBLISH_TOKEN?.trim();
   const res = await fetch(`${base}/api/receipts`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
     body: JSON.stringify(r),
   });
   let data;
@@ -468,13 +472,13 @@ export async function runExternalPr({ repo, base, head, check, setup, seed = 7, 
         }
       }
       if (setup) {
-        const sp = spawnSync(setup, { cwd: dir, shell: true, encoding: 'utf8', timeout: 300000 });
+        const sp = spawnSync(setup, { cwd: dir, shell: true, env: checkEnv(), encoding: 'utf8', timeout: 300000 });
         if (sp.status !== 0) {
           throw new Error(`setup failed in room: ${(sp.stderr || sp.stdout || '').trim().slice(-300)}`);
         }
       }
       const t0 = Date.now();
-      const p = spawnSync(check, { cwd: dir, shell: true, encoding: 'utf8', timeout: 300000 });
+      const p = spawnSync(check, { cwd: dir, shell: true, env: checkEnv(), encoding: 'utf8', timeout: 300000 });
       const durationMs = Date.now() - t0;
       if (p.error) throw new Error(`check failed to execute: ${p.error.message}`);
       const combined = (p.stdout || '') + (p.stderr || '');

@@ -857,9 +857,10 @@ export function runNativeLinuxLane({
 
 export async function publishReceipt(receipt, endpoint = DEFAULT_ENDPOINT) {
   const base = String(endpoint || DEFAULT_ENDPOINT).replace(/\/+$/, '');
+  const token = process.env.PROVE_PUBLISH_TOKEN?.trim();
   const res = await fetch(`${base}/api/receipts`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
     body: JSON.stringify(receipt),
   });
   const data = await res.json().catch(() => null);

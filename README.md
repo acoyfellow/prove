@@ -36,17 +36,24 @@ node cli/prove.mjs ci-init
 
 `POST /api/receipts` signs every receipt it stores with Ed25519 and returns the signed `receipt` plus a `header` value for `X-Prove-Receipt`. The public key is at [`/api/pubkey`](https://prove.customer0.dev/api/pubkey) (`mode: "production"`, `kid: "prove-prod-2026-12"`), and `src/ed25519-verify.mjs` checks receipts against it offline.
 
-- **What the signature means:** prove.customer0.dev recorded this receipt at this time, and it has not changed since. Anyone can submit a receipt, and the server does not run the checks again. The signed `attestation` field says so.
+- **What the signature means:** prove.customer0.dev recorded this receipt at this time, and it has not changed since. Only holders of the publish token can submit a receipt, and the server does not run the checks again. The signed `attestation` field says so.
 - **`POST /api/admit`** admits only receipts signed by that key in the last hour with no challenge. It returns 403 for tampered, demo-signed or challenged receipts, and for keys supplied by the caller.
 - **After a challenge**, `GET /api/receipts/:id` shows the live `CHALLENGED` status, so that copy no longer matches its signature.
 - **Older receipts** stored before signing was turned on stay unsigned.
 
 The private key is the `PROVE_SIGNING_KEY` Worker secret (PKCS8 PEM, or a base64 Ed25519 private JWK). Without it the Worker runs in demo mode and stores receipts unsigned. With an unusable key these endpoints return 500.
 
+### Publishing needs a token
+
+`POST /api/receipts` requires the `PROVE_PUBLISH_TOKEN` Worker secret, sent as `Authorization: Bearer <token>` or `X-Prove-Publish-Token: <token>`. Without a valid token it returns 401. If the signing key is set but the publish token is not, it returns 503. Only demo mode with neither secret set accepts anonymous receipts, and it never signs them. Reading, admitting and challenging receipts need no token.
+
+`--publish` reads the token from the `PROVE_PUBLISH_TOKEN` environment variable. Do not set it in a CI job that runs untrusted pull request code. The page's "Publish permanent URL" button sends no token, so it gets a 401 in production.
+
 ## Build & Deploy
 
 ```bash
 npm test   # builds, then runs both suites
+npx wrangler secret put PROVE_PUBLISH_TOKEN   # once, before the first deploy that needs it
 npx wrangler deploy
 ```
 
