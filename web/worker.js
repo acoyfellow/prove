@@ -242,7 +242,7 @@ document.documentElement.dataset.ready = '1';
 </div>
 </section>
 </main>
-<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
+<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cosmic.customer0.dev/browser">cosmic browser</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://spore.customer0.dev">spore</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
 </div>
 <script type="module">${pageScript}</script>
 </body>
@@ -283,7 +283,7 @@ function renderSpecPage(md) {
 </div>
 <pre class="spec-pre">${esc(md)}</pre>
 </main>
-<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
+<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cosmic.customer0.dev/browser">cosmic browser</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://spore.customer0.dev">spore</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
 </div>
 </body>
 </html>`;

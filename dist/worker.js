@@ -14,7 +14,7 @@ const script = `(${page})((${engine})(${JSON.stringify(images)}));`.replace(/<\/
 const html = shell.replace('/*CSS*/', () => css).replace('/*JS*/', () => script);
 
 // The SHA-256 of the page that was tested. If these files differ from it, every request fails.
-const BUILD = '6db78debe75df7554819906bb740fc44a213b930dad49b2595f09d7aed028ace';
+const BUILD = 'fe3307ee0840ead5c31d3a1f64c3d7b34c477f2e8d2f12ae9e5beec07eba35fb';
 const hex = async (t) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 let running;
 
@@ -242,7 +242,7 @@ document.documentElement.dataset.ready = '1';
 </div>
 </section>
 </main>
-<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
+<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cosmic.customer0.dev/browser">cosmic browser</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://spore.customer0.dev">spore</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
 </div>
 <script type="module">${pageScript}</script>
 </body>
@@ -283,7 +283,7 @@ function renderSpecPage(md) {
 </div>
 <pre class="spec-pre">${esc(md)}</pre>
 </main>
-<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
+<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cosmic.customer0.dev/browser">cosmic browser</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://spore.customer0.dev">spore</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
 </div>
 </body>
 </html>`;

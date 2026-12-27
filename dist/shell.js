@@ -70,7 +70,7 @@ node prove.mjs verify https://prove.customer0.dev/r/&lt;id&gt;
 node prove.mjs mcp
 node prove.mjs ci-init</pre></section>
 </main>
-<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
+<footer><p>Part of the COSM family</p><nav class="ring" aria-label="COSM ecosystem"><a href="https://cosm.customer0.dev">cosm</a><a href="https://cosm-ui.customer0.dev">cosm-ui</a><a href="https://cosmic.customer0.dev">cosmic</a><a href="https://cosmic.customer0.dev/browser">cosmic browser</a><a href="https://cloudterm.customer0.dev">cloudterm</a><a href="https://spore.customer0.dev">spore</a><a href="https://coey.dev/cosm">the story</a></nav></footer>
 </div>
 
 <template id="receipt">
